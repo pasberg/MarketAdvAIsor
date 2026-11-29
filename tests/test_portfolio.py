@@ -214,6 +214,24 @@ class PortfolioEngine(unittest.TestCase):
         self.assertEqual(st["trades"], [])
         self.assertEqual(st["positions"], [])
 
+    def test_robustness_tools(self):
+        prices, universe, fund, days = market(n=900)
+        prices["bars"]["QQQ"] = walk(days, 9, drift=0.0006, vol=0.012)
+        m = pf.Market(prices, universe, fund, CFG)
+        st = pf.run_curve(m, CFG, 300)
+        b = pf.bootstrap(st["nav"], samples=200)
+        self.assertLessEqual(b["total_pct"]["p5"], b["total_pct"]["median"])
+        self.assertLessEqual(b["total_pct"]["median"], b["total_pct"]["p95"])
+        self.assertLessEqual(b["mdd_pct"]["p95"], 0)
+        mc = pf.monte_carlo_random(m, CFG, 300, 5, real_excess=0.0)
+        self.assertEqual(mc["runs"], 5)
+        self.assertLessEqual(mc["p5"], mc["p95"])
+        now = datetime.strptime(days[-1], "%Y-%m-%d").replace(hour=22, tzinfo=timezone.utc)
+        w = pf.walk_forward(prices, universe, fund, CFG, now, train_days=252, test_days=126)
+        self.assertTrue(w["windows"])
+        for x in w["windows"]:
+            self.assertLess(x["from"], x["to"])
+
     def test_trade_start_and_resume(self):
         prices, universe, fund, days = market(n=300)
         prices["bars"]["QQQ"] = walk(days, 9, drift=0.002, vol=0.008)  # a rising market: the regime filter allows buys

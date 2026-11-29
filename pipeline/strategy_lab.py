@@ -516,6 +516,8 @@ def metrics(r: pd.Series, pos: pd.DataFrame | None = None, ppy: int = YEAR) -> d
     sd = r.std()
     out = {"cagr": cagr * 100, "sharpe": (r.mean() / sd * math.sqrt(ppy)) if sd > 0 else 0.0,
            "mdd": ((eq / eq.cummax()) - 1).min() * 100, "total": (eq.iloc[-1] - 1) * 100, "days": len(r)}
+    # Calmar: yearly return per unit of the deepest fall (higher = less pain for the return)
+    out["calmar"] = out["cagr"] / abs(out["mdd"]) if out["mdd"] < 0 else 0.0
     if pos is not None:
         p = pos.loc[r.index]
         out["exposure"] = float(p.abs().mean().mean() * 100)

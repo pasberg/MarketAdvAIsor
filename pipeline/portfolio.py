@@ -295,7 +295,14 @@ class Market:
         return (self.fx.c[i] or 1.0) if u["kind"] == "stock" and u.get("currency", "USD") == "USD" else 1.0
 
     def scores(self, i: int) -> dict[str, dict]:
-        """Long score 0-100 per instrument at the close of day i (short score = 100 - score)."""
+        """Long score 0-100 per instrument at the close of day i (short score = 100 - score). Memoized:
+        the result depends only on data up to day i and the rules."""
+        cache = self.__dict__.setdefault("_score_cache", {})
+        if i not in cache:
+            cache[i] = self._scores(i)
+        return cache[i]
+
+    def _scores(self, i: int) -> dict[str, dict]:
         sig = self.cfg["signals"]
         out, mom = {}, {}
         for s, ser in self.s.items():
@@ -446,19 +453,17 @@ class Market:
 
     def next_earnings(self, s: str, i: int) -> int | None:
         """US trading days until the next report (None: not known)."""
+        import bisect
         d = self.days[i]
         for e in self.events.get(s, []):
             if e["date"] > d:
                 nd = e["date"]
-                later = [x for x in self.days if x > d and x <= nd]
-                if self.days[-1] >= nd:
-                    return len(later)
-                # beyond the data: count weekdays
-                dt, n = datetime.strptime(self.days[-1], "%Y-%m-%d"), len(later)
-                end = datetime.strptime(nd, "%Y-%m-%d")
-                while dt < end:
-                    dt += timedelta(days=1)
-                    n += dt.weekday() < 5
+                n = bisect.bisect_right(self.days, nd) - (i + 1)
+                if self.days[-1] < nd:  # beyond the data: count weekdays
+                    dt, end = datetime.strptime(self.days[-1], "%Y-%m-%d"), datetime.strptime(nd, "%Y-%m-%d")
+                    while dt < end:
+                        dt += timedelta(days=1)
+                        n += dt.weekday() < 5
                 return n
         return None
 
@@ -731,6 +736,140 @@ def size_order(cfg: dict, m: Market, c: dict, nav: float) -> dict:
             "score": c["score"], "type": typ, "comp": comp, "rr": (x.get("rr") or {}).get("rr"), "why": f"{'Köp' if side > 0 else 'Blanka'} via {vehicle}: " + "; ".join(parts)}
 
 
+# ---------------------------------------------------------------- robustness: walk-forward and Monte Carlo
+class RandomPicks:
+    """The same market, but every stock's score is a random draw that is redrawn each holding period:
+    trades follow all the same rules, limits and costs, only the choice of stocks is luck."""
+
+    def __init__(self, m: Market, seed: int, block: int, entry: float):
+        import random
+        self.m, self.rnd, self.block, self.entry = m, random.Random(seed), block, entry
+        self.draws = {}
+
+    def __getattr__(self, name):
+        return getattr(self.m, name)
+
+    def scores(self, i: int) -> dict:
+        real = self.m.scores(i)
+        b = i // self.block
+        out = {}
+        for s, x in real.items():
+            if self.m.universe[s]["kind"] != "stock":
+                out[s] = x
+                continue
+            key = (s, b)
+            if key not in self.draws:
+                self.draws[key] = self.rnd.random()
+            out[s] = dict(x, score=round(100 * self.draws[key], 1))
+        return out
+
+
+def run_curve(m, cfg: dict, start_i: int) -> dict:
+    """A backtest that also returns the daily NAV and index (for windows and bootstraps)."""
+    st = new_state(cfg, m.days[start_i])
+    st["nav"] = []
+    step(st, m, start_i, cfg, keep_log=False, first=True)
+    for i in range(start_i + 1, len(m.days)):
+        step(st, m, i, cfg, keep_log=False)
+    return st
+
+
+def monte_carlo_random(m: Market, cfg: dict, start_i: int, runs: int, real_excess: float) -> dict:
+    """Where the real strategy lands among portfolios that pick their stocks at random. The random
+    scores are uniform, so the share above the entry score is set to the real strategy's share."""
+    sig = cfg["signals"]
+    res = []
+    for k in range(runs):
+        rp = RandomPicks(m, 1000 + k, cfg["limits"]["hold_days"], sig["entry_score"])
+        st = run_curve(rp, cfg, start_i)
+        nav = st["nav"]
+        res.append(round((nav[-1]["nav"] / nav[0]["nav"] - nav[-1]["bench"] / nav[0]["bench"]) * 100, 2))
+    res.sort()
+    q = lambda p: res[min(len(res) - 1, int(p * len(res)))]
+    return {"runs": runs, "real_excess_pct": real_excess, "p5": q(0.05), "p25": q(0.25), "median": q(0.5), "p75": q(0.75), "p95": q(0.95),
+            "share_random_better_pct": round(sum(x >= real_excess for x in res) / len(res) * 100, 1)}
+
+
+def bootstrap(nav: list[dict], samples: int = 1000, block: int = 20, seed: int = 7) -> dict:
+    """Block bootstrap of the daily returns: the spread of outcomes the same strategy could have had
+    over the same length of time (blocks of 20 days keep the streaks that make drawdowns)."""
+    import random
+    rnd = random.Random(seed)
+    r = [nav[k]["nav"] / nav[k - 1]["nav"] - 1 for k in range(1, len(nav))]
+    b = [nav[k]["bench"] / nav[k - 1]["bench"] - 1 for k in range(1, len(nav))]
+    n = len(r)
+    tots, mdds, cals, exc = [], [], [], []
+    for _ in range(samples):
+        idx = []
+        while len(idx) < n:
+            st = rnd.randrange(0, max(1, n - block))
+            idx.extend(range(st, min(n, st + block)))
+        idx = idx[:n]
+        eq, peak, mdd, be = 1.0, 1.0, 0.0, 1.0
+        for j in idx:
+            eq *= 1 + r[j]
+            be *= 1 + b[j]
+            peak = max(peak, eq)
+            mdd = min(mdd, eq / peak - 1)
+        years = n / 252
+        cagr = eq ** (1 / years) - 1
+        tots.append((eq - 1) * 100)
+        mdds.append(mdd * 100)
+        cals.append(cagr / abs(mdd) if mdd < 0 else 0.0)
+        exc.append((eq - be) * 100)
+    def qs(v):
+        v = sorted(v)
+        q = lambda p: round(v[min(len(v) - 1, int(p * len(v)))], 2)
+        return {"p5": q(0.05), "median": q(0.5), "p95": q(0.95)}
+    return {"samples": samples, "block_days": block, "total_pct": qs(tots), "mdd_pct": qs(mdds), "calmar": qs(cals),
+            "excess_pct": qs(exc), "share_beating_index_pct": round(sum(x > 0 for x in exc) / samples * 100, 1)}
+
+
+WFO_GRID = [
+    (f"köpgräns {e:g}{', marknadsfilter' if rg else ''}{', med rapportreaktion' if pead else ''}",
+     {"signals": {"entry_score": e, "regime": "close_200" if rg else None,
+                  **({"weights_stock": {"earnings": 0.15, "growth": 0.20, "revisions": 0.20, "beats": 0.10, "value": 0.10, "momentum": 0.15, "trend": 0.10}} if pead else {})}})
+    for e in (70, 75, 80) for rg in (False, True) for pead in (False, True)
+]
+
+
+def walk_forward(prices, universe, fund, cfg, now, train_days: int = 504, test_days: int = 126) -> dict:
+    """Walk-forward out of sample: at the start of each half year, pick the variant that did best over
+    the two years before (excess over the index), then record only how it did in the half year after.
+    Each variant runs once over the whole period; a window's result is its NAV and index over the window."""
+    curves = {}
+    for name, over in WFO_GRID:
+        c = merged(cfg, over)
+        m = Market(prices, universe, fund, c, use_quality=False)
+        start_i = next(i for i in range(len(m.days)) if m.s and i >= 210)
+        st = run_curve(m, c, start_i)
+        curves[name] = st["nav"]
+    names = list(curves)
+    days = [x["d"] for x in curves[names[0]]]
+    ex = lambda nav, a, b: nav[b]["nav"] / nav[a]["nav"] - nav[b]["bench"] / nav[a]["bench"]
+    windows, oos_nav, oos_bench, cur_nav, cur_b = [], [], [], 1.0, 1.0
+    live = "köpgräns 75, marknadsfilter"
+    live_nav = 1.0
+    for a in range(train_days, len(days) - 20, test_days):
+        b = min(a + test_days, len(days) - 1)
+        pick = max(names, key=lambda n: ex(curves[n], a - train_days, a))
+        nav = curves[pick]
+        g = nav[b]["nav"] / nav[a]["nav"]
+        gb = nav[b]["bench"] / nav[a]["bench"]
+        cur_nav *= g
+        cur_b *= gb
+        live_nav *= curves[live][b]["nav"] / curves[live][a]["nav"] if live in curves else 1.0
+        windows.append({"from": days[a], "to": days[b], "chosen": pick, "train_excess_pct": round(ex(nav, a - train_days, a) * 100, 2),
+                        "test_excess_pct": round((g - gb) * 100, 2),
+                        "best_in_test": max(names, key=lambda n: ex(curves[n], a, b))})
+    full = {n: round(ex(curves[n], 0, len(days) - 1) * 100, 2) for n in names}
+    return {"period": [days[0], days[-1]], "train_days": train_days, "test_days": test_days, "windows": windows,
+            "oos_total_pct": round((cur_nav - 1) * 100, 2), "oos_index_pct": round((cur_b - 1) * 100, 2),
+            "oos_excess_pct": round((cur_nav - cur_b) * 100, 2),
+            "v6_same_windows_pct": round((live_nav - 1) * 100, 2),
+            "in_sample_best": max(full, key=full.get), "in_sample_excess_pct": full}
+
+
 # ---------------------------------------------------------------- runs
 def run_backtest(m: Market, cfg: dict, start_i: int) -> dict:
     st = new_state(cfg, m.days[start_i])
@@ -757,7 +896,8 @@ def summarize(st: dict, start: str, end: str, backtest: bool = False) -> dict:
             mdd = min(mdd, v / peak - 1)
         return {"total_pct": round(tot * 100, 2), "cagr_pct": round(((1 + tot) ** (1 / years) - 1) * 100, 2) if n > 20 else None,
                 "vol_pct": round(sd * math.sqrt(252) * 100, 1), "mdd_pct": round(mdd * 100, 1),
-                "sharpe": round(sum(r) / len(r) / sd * math.sqrt(252), 2) if r and sd else None}
+                "sharpe": round(sum(r) / len(r) / sd * math.sqrt(252), 2) if r and sd else None,
+                "calmar": round(((1 + tot) ** (1 / years) - 1) * 100 / abs(mdd * 100), 2) if n > 20 and mdd < 0 else None}
     tr = st["trades"]
     by_type = {}
     for t in tr:
@@ -1114,7 +1254,30 @@ def research(cfg, universe, prices, fund, now, se=None) -> dict:
             print(f"IC {k}: {v['ic']:+.3f} (ICIR {v['icir']}, t {v['t']}, {v['pos_pct']} % positiva, halvor {v['first_half']:+.3f}/{v['second_half']:+.3f})")
     except Exception as e:
         print(f"IC-studien misslyckades: {e}")
-    return {"run": now.isoformat(), "variants": res, "ic": ic, "ic_horizon": cfg["limits"]["hold_days"]}
+    robust = {}
+    try:
+        m = Market(prices, universe, fund, cfg, use_quality=False)
+        end = completed_days(m.days, now)[-1]
+        start_i = next(i for i in range(len(m.days)) if i >= 210 and m.days[i] >= (datetime.strptime(end, "%Y-%m-%d") - timedelta(days=730)).strftime("%Y-%m-%d"))
+        st = run_curve(m, cfg, start_i)
+        nav = st["nav"]
+        real = round((nav[-1]["nav"] / nav[0]["nav"] - nav[-1]["bench"] / nav[0]["bench"]) * 100, 2)
+        robust["bootstrap"] = bootstrap(nav)
+        print(f"Bootstrap: {robust['bootstrap']}")
+        robust["random"] = monte_carlo_random(m, cfg, start_i, int(os.environ.get("PF_MC_RUNS", "200")), real)
+        print(f"Slumpportföljer: {robust['random']}")
+    except Exception as e:
+        print(f"Monte Carlo misslyckades: {e}")
+    try:
+        robust["wfo"] = walk_forward(prices, universe, fund, cfg, now)
+        w = robust["wfo"]
+        print(f"Walk-forward {w['period']}: utanför urvalet {w['oos_total_pct']} % mot index {w['oos_index_pct']} % "
+              f"(skillnad {w['oos_excess_pct']}); bäst i efterhand: {w['in_sample_best']}")
+        for x in w["windows"]:
+            print(f"  {x['from']}–{x['to']}: valde {x['chosen']} (tränad {x['train_excess_pct']}), test {x['test_excess_pct']}, bäst i test {x['best_in_test']}")
+    except Exception as e:
+        print(f"Walk-forward misslyckades: {e}")
+    return {"run": now.isoformat(), "variants": res, "ic": ic, "ic_horizon": cfg["limits"]["hold_days"], **robust}
 
 
 def main() -> int:
@@ -1150,7 +1313,7 @@ def main() -> int:
             save_state(store, users, state, f"Portfölj: veckojustering {now:%Y-%m-%d}")
             cfg = effective(cfg, state)
         if a.mode == "research":
-            prices = fetch_prices(universe, list(cfg["benchmark"]["parts"]))
+            prices = fetch_prices(universe, list(cfg["benchmark"]["parts"]), period="5y")
             fund_file = data / "pf_fund.json"
             cache = json.loads(fund_file.read_text(encoding="utf-8")) if fund_file.exists() else {}
             fund = fetch_fundamentals(universe, cache, now)
