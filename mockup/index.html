@@ -726,10 +726,10 @@ const IDX=[['S&P 500',6612.4,.42],['Nasdaq 100',24310.8,.71],['OMXS30',2704.9,.3
 const METHOD=[
  ['Teknisk analys','Trend, struktur och nivåer',['EMA 20 / 50 / 200 — läge och lutning','Högre/lägre toppar och bottnar','Stöd, motstånd och formationer','Volym och OBV','VWAP (intradag)'],'Kursdata per tidsupplösning'],
  ['Momentum','Styrka och trötthet i rörelsen',['RSI 14 — nivå och divergenser','MACD (12, 26, 9)','Rate of Change','Relativ styrka mot index'],'Beräknas från samma kursdata'],
- ['Elliott Wave','Var i cykeln befinner vi oss?',['Vågräkning 1–5 och a-b-c','Invalideringsnivå','Projektion av nästa våg'],'Regelbaserad räkning + granskning'],
+ ['Swing och mål','Var ligger entry, stop loss och mål?',['Senaste impulsen: lägsta → högsta (eller tvärtom)','Entry vid 38,2 / 50 / 61,8 % rekyl, SL bortom','TP vid toppen och 127,2 / 161,8 % förlängning (Elliott-inspirerat)'],'Ingen vågräkning: den är tolkning och saknar stöd som prognos'],
  ['Fibonacci','Var är entry och mål?',['Retracement 23,6–78,6 %','Extension 127,2 / 161,8 %','Kluster med andra nivåer'],'Från senaste impulsens swing'],
- ['Fundamental','Stöder bolaget rörelsen?',['Vinstrevideringar','P/E och EV/EBIT mot historik och sektor','Marginaltrend och balansräkning','Rapportkalender'],'Konsensus- och bokslutsdata'],
- ['Sentiment & flöde','Vad gör andra aktörer?',['Optionsflöde (put/call)','Blankning och täckning','Insynshandel','Nyhetsflöde'],'Flödes- och nyhetsdata']
+ ['Fundamental','Stöder bolaget rörelsen?',['Vinsttillväxt och rapportträffar','Analytikerflöde och riktkurser','Värdering (vinst mot kurs)','Rapportkalender'],'Används i den virtuella portföljen; ingår inte i analysernas poäng'],
+ ['Sentiment & flöde','Vad gör andra aktörer?',['Optionsflöde (put/call)','Blankning och täckning','Insynshandel','Nyhetsflöde'],'Ingen datakälla än — ingår inte i poängen']
 ];
 
 // ---------- utils
@@ -848,11 +848,10 @@ function realModel(item,hz){
 }
 // case rows plus automatic candidates for every instrument in the data the page can show
 // measured outcome of the rules for this horizon and score band (pipeline/calibrate.js); null without enough history
-// Looked up on the measured part of the score: fundamentals, Elliott and sentiment set to neutral 50, as for the
-// automatic candidates the history was measured on (hand-written case scores are not measured).
+// With real data every candidate is scored only on the measured parts, exactly as the history was measured.
 function calibFor(hz,m){
   const H=REAL&&REAL.calib&&REAL.calib.horizons[hz];if(!H||!m.sc)return null;
-  const eq=Math.round(m.sc.reduce((a,v,i)=>a+([1,2,5].includes(i)?50:v)*MAA.WEIGHTS[hz][i],0));
+  const eq=m.score;
   const b=H.bands.find(x=>eq>=x.lo&&eq<x.hi);
   return b&&b.n>=30?Object.assign({cost:H.cost,eq},b):null;
 }
@@ -871,7 +870,7 @@ function signals(m){
   return [
     {txt:taTxt,ind:[`EMA20 ${fp(m.e20Now)}`,`EMA50 ${fp(m.e50Now)}`].concat(intra?[`VWAP ${fp(m.vwapNow)}`]:[]).concat([`Volym ${sc[0]>=75?'↑':'→'}`])},
     {txt:faTxt,ind:intra?['—']:['Revideringar','P/E vs historik','Marginal']},
-    m.real?{txt:`Impuls ${fp(m.A)} → ${fp(m.B)}; priset har rekylerat ${Math.round((1-m.curU)*100)} %. Mål vid förlängning: ${fp(lv.tp2)}–${fp(lv.tp3)} ${cur}. Vågräkningen är inte automatiserad än — poängen kommer från caset.`,ind:[`Rekyl ${Math.round((1-m.curU)*100)} %`,`Start ${fp(m.A)}`]}
+    m.real?{txt:`Impuls ${fp(m.A)} → ${fp(m.B)}; priset har rekylerat ${Math.round((1-m.curU)*100)} %. Mål vid förlängning: ${fp(lv.tp2)}–${fp(lv.tp3)} ${cur} (127,2 / 161,8 %, samma mål som i Elliott-analys men utan vågräkning).`,ind:[`Rekyl ${Math.round((1-m.curU)*100)} %`,`Start ${fp(m.A)}`]}
     :{txt:`Våg 4 pågår. Mål för våg 5: ${fp(lv.tp2)}–${fp(lv.tp3)} ${cur}. Ogiltig ${L?'under':'över'} våg 1 (${fp(lv.w1)}).`,ind:['Våg 4 av 5',`Inval. ${fp(lv.w1)}`]},
     {txt:`RSI ${m.rsiNow<35?'nära översålt':m.rsiNow>65?'nära överköpt':'i neutral zon'} efter rekylen; MACD ${macd}. Momentum ${sc[3]>=75?'stöder':'stöder delvis'} riktningen.`,ind:[`RSI14 ${m.rsiNow}`,`MACD ${macd}`,`RS mot index ${sc[3]>=75?'↑':'→'}`]},
     {txt:`Entry vid ${pctTxt(item.ret)}-retracement. TP2/TP3 vid 127,2 / 161,8 %-extension.`,ind:[`${pctTxt(item.ret)} ${fp(lv.entry)}`,`127,2 % ${fp(lv.tp2)}`]},
@@ -947,7 +946,9 @@ function renderStrip(){
 }
 function renderMethod(){
   document.getElementById('m-grid').innerHTML=METHOD.map(([h,q,li,src])=>`<div class="m-card"><h3>${h}</h3><p class="q">${q}</p><ul>${li.map(x=>`<li>${x}</li>`).join('')}</ul><p class="src">${src}</p></div>`).join('');
-  const rows=SIG.map((n,i)=>{const ws=HZ_ORDER.map(k=>HZ[k].w[i]);const mx=Math.max(...ws);return `<tr><td>${n}</td>${ws.map(w=>`<td class="num${w===mx?' hi':''}">${Math.round(w*100)} %</td>`).join('')}</tr>`}).join('');
+  // with real data only the measured parts (technical, momentum, Fibonacci) count, renormalized
+  const meas=[0,3,4],eff=k=>REAL?HZ[k].w.map((w,i)=>meas.includes(i)?w/meas.reduce((a,j)=>a+HZ[k].w[j],0):0):HZ[k].w;
+  const rows=SIG.map((n,i)=>{const ws=HZ_ORDER.map(k=>eff(k)[i]);const mx=Math.max(...ws);return `<tr><td>${REAL&&i===2?'Swing och mål':n}</td>${ws.map(w=>`<td class="num${w===mx&&w>0?' hi':''}">${w?Math.round(w*100)+' %':'–'}</td>`).join('')}</tr>`}).join('');
   document.getElementById('wt').innerHTML=`<table><thead><tr><th>Viktning per horisont</th>${HZ_ORDER.map(k=>`<th>${HZ[k].t}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 function renderHz(){
@@ -1139,7 +1140,10 @@ function renderDetail(m){
     <section>
       <h3 class="sec-t"><span>Signaler</span><span>Viktning ${H.t.toLowerCase()}</span></h3>
       <div class="sig">
-        ${SIG.map((n,i)=>{const v=m.sc[i],col=v>=75?'up':v>=62?'accent':'warn';return `<div><div class="sg-h"><div><div class="sg-n">${n}<em>vikt ${Math.round(H.w[i]*100)} %</em></div><div class="sg-bar"><i style="width:${v}%;background:var(--${col})"></i></div></div><span class="sg-v">${v}</span></div><div class="sg-c">${esc(sg[i].txt)}</div><div class="sg-i">${sg[i].ind.map(x=>`<span>${esc(x)}</span>`).join('')}</div></div>`}).join('')}
+        ${(()=>{const wSum=m.sc.reduce((a,v,i)=>a+(v==null?0:H.w[i]),0);return SIG.map((n,i)=>{const v=m.sc[i],name=m.real&&i===2?'Swing och mål':n;
+          if(v==null)return i===2?`<div><div class="sg-h"><div><div class="sg-n">${name}<em>ingår inte i poängen</em></div></div><span class="sg-v">–</span></div><div class="sg-c">${esc(sg[i].txt)}</div><div class="sg-i">${sg[i].ind.map(x=>`<span>${esc(x)}</span>`).join('')}</div></div>`
+            :`<div><div class="sg-h"><div><div class="sg-n">${name}<em>ej mätt — ingår inte</em></div></div><span class="sg-v">–</span></div><div class="sg-c">Ingen datakälla för ${i===1?'nyckeltal':'sentiment och flöden'} i analysdelen, så den ingår inte i poängen.${i===1?' FA används i den virtuella portföljen.':''}</div></div>`;
+          const col=v>=75?'up':v>=62?'accent':'warn';return `<div><div class="sg-h"><div><div class="sg-n">${name}<em>vikt ${Math.round(H.w[i]/wSum*100)} %</em></div><div class="sg-bar"><i style="width:${v}%;background:var(--${col})"></i></div></div><span class="sg-v">${v}</span></div><div class="sg-c">${esc(sg[i].txt)}</div><div class="sg-i">${sg[i].ind.map(x=>`<span>${esc(x)}</span>`).join('')}</div></div>`}).join('')})()}
       </div>
     </section>
   </div>
@@ -1761,7 +1765,7 @@ async function loadData(){
 }
 function applyData(d){
   const changed=!REAL||REAL.generated!==d.generated||JSON.stringify(REAL.parts)!==JSON.stringify(d.parts);
-  REAL=d;loadedAt=Date.now();
+  REAL=d;loadedAt=Date.now();try{renderMethod()}catch(e){}
   if(changed){
     addMeta(d.meta,d.symbols);
     for(const [sym,x] of Object.entries(d.symbols)){if(T[sym]&&x.last){T[sym][3]=x.last;if(x.prevClose)T[sym][4]=(x.last/x.prevClose-1)*100}}

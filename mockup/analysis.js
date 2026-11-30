@@ -78,8 +78,11 @@
     const rsiOk = s > 0 ? (rsiNow >= 38 && rsiNow <= 68) : (rsiNow >= 32 && rsiNow <= 62), rsiRise = s * ((ind.rsi[N - 1] ?? 50) - (ind.rsi[N - 4] ?? 50)) > 0;
     const mom = 48 + ((macdUp === (s > 0)) ? 18 : 0) + (rsiOk ? 16 : 0) + (rsiRise ? 10 : 0);
     const fib = Math.round(Math.max(40, Math.min(92, 90 - Math.abs(curU - eU) * 220)));
-    const sc = [ta, item.sc[1], item.sc[2], mom, fib, item.sc[5]];
-    const score = Math.round(sc.reduce((a, v, i) => a + v * WEIGHTS[hz][i], 0));
+    // automatic candidates (all instruments with real data): only the measured parts count; fundamentals,
+    // Elliott and sentiment have no data source and are left out (null), the weights renormalized
+    const sc = item.auto ? [ta, null, null, mom, fib, null] : [ta, item.sc[1], item.sc[2], mom, fib, item.sc[5]];
+    const W = WEIGHTS[hz], wSum = sc.reduce((a, v, i) => a + (v == null ? 0 : W[i]), 0);
+    const score = Math.round(sc.reduce((a, v, i) => a + (v == null ? 0 : v * W[i]), 0) / wSum);
     const prob = Math.max(30, Math.min(78, Math.round(35 + (score - 50) * .9))), ev = (prob / 100) * rr[1] - (1 - prob / 100);
     const gap = curU - eU, status = item.kind !== 'watch' ? null : Math.abs(gap) < .06 ? 'near' : gap > .15 ? 'wait' : 'build';
     const it = Object.assign({}, item, { ret: pick.r });
@@ -114,19 +117,19 @@
     return analyzeCandles(toCandles(ser, ser.c.length - n, ser.c.length), item, hz);
   }
   // Case rows -> items. cases[hz] = {top: [[sym, dir, ret, setup, text, scores, risk]], watch: [[..., status]]}
-  // With symbols (the price data), every other instrument with enough data for the horizon is added
-  // as an automatic candidate, once long and once short, with neutral scores for what only a case can
-  // judge (fundamentals, Elliott waves, sentiment).
+  // With symbols (real price data) the hand-written example cases are not used: every instrument with
+  // enough data for the horizon is an automatic candidate, once long and once short, scored only on the
+  // parts measured from the data (technical, momentum, Fibonacci).
   const NEUTRAL = [50, 50, 50, 50, 50, 50];
   function pool(cases, hz, symbols) {
     const d = cases[hz];
     const mk = (a, kind) => ({ s: a[0], dir: a[1], ret: a[2], setup: a[3], text: a[4], sc: a[5], risk: kind === 'top' ? a[6] : null, status: kind === 'watch' ? a[6] : null, kind });
-    const top = d.top.map(a => mk(a, 'top')), watch = d.watch.map(a => mk(a, 'watch'));
-    if (symbols) {
-      const cased = new Set(top.map(x => x.s));
+    if (!symbols) return { top: d.top.map(a => mk(a, 'top')), watch: d.watch.map(a => mk(a, 'watch')) };
+    const top = [], watch = [];
+    {
       for (const [s, x] of Object.entries(symbols)) {
         const ser = x.series && x.series[SERIES[hz]];
-        if (cased.has(s) || !ser || ser.c.length < 30) continue;
+        if (!ser || ser.c.length < 30) continue;
         for (const dir of ['L', 'S']) top.push({ s, dir, ret: 0.5, setup: '', text: '', sc: NEUTRAL, risk: null, status: null, kind: 'top', auto: true });
       }
     }

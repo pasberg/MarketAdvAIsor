@@ -62,15 +62,22 @@ const symbols={AAA:{series:{day:ser(up)}},BBB:{series:{day:ser(down)}},CCC:{seri
 const cases={manad:{top:[['AAA','L',.5,'s','t',[80,80,80,80,80,80],'r']],watch:[]}};
 const p=M.pool(cases,'manad',symbols);
 const picks=M.topPicks(cases,symbols,'manad');
-console.log(JSON.stringify({pool:p.top.map(x=>x.s+x.dir+(x.auto?'*':'')),picks:picks.map(m=>[m.item.s,m.item.dir,m.item.auto||false,m.item.setup,m.item.text.slice(0,20)])}));""")
-        # the case row stays as it is; BBB (no case) is tried both ways; CCC has too little data
-        self.assertEqual(r["pool"], ["AAAL", "BBBL*", "BBBS*"])
+const a=M.liveAnalysis(symbols,p.top[2],'manad');
+console.log(JSON.stringify({sc:a.sc,score:a.score,pool:p.top.map(x=>x.s+x.dir+(x.auto?'*':'')),picks:picks.map(m=>[m.item.s,m.item.dir,m.item.auto||false,m.item.setup,m.item.text.slice(0,20)])}));""")
+        # with real data the example case is not used: every instrument is tried both ways; CCC has too little data
+        self.assertEqual(r["pool"], ["AAAL*", "AAAS*", "BBBL*", "BBBS*"])
         by = {p[0]: p for p in r["picks"]}
         self.assertEqual(len(r["picks"]), 2)  # one analysis per instrument
+        self.assertTrue(by["AAA"][2])
         self.assertEqual(by["BBB"][1], "S")  # falling market: the short scores higher
         self.assertTrue(by["BBB"][2])
         self.assertIn("i nedtrend", by["BBB"][3])
         self.assertTrue(by["BBB"][4].startswith("Automatiskt urval"))
+        # only the measured parts (technical, momentum, Fibonacci) make the score
+        self.assertEqual([v is None for v in r["sc"]], [False, True, True, False, False, True])
+        w = [.24, .16, .20, .16, .14, .10]
+        exp = (r["sc"][0] * w[0] + r["sc"][3] * w[3] + r["sc"][4] * w[4]) / (w[0] + w[3] + w[4])
+        self.assertEqual(r["score"], round(exp))
 
 
 @unittest.skipUnless(shutil.which("node"), "node saknas")
