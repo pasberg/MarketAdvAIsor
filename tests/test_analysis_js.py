@@ -53,6 +53,15 @@ console.log(JSON.stringify(M.simulateTrade(all,0,lv,1,{{E:3,K:10}},{json.dumps(o
 
 
 @unittest.skipUnless(shutil.which("node"), "node saknas")
+class Vwap(unittest.TestCase):
+    def test_vwap_restarts_each_session(self):
+        r = node("""const M=require('./mockup/analysis.js');
+const c=[];for(let d=0;d<2;d++)for(let k=0;k<3;k++){const p=d?200:100;c.push({time:d*86400+36000+k*300,open:p,high:p,low:p,close:p,vol:10})}
+console.log(JSON.stringify(M.indicators(c,c.length).vwap));""")
+        self.assertEqual(r, [100, 100, 100, 200, 200, 200])  # day 2 does not mix in day 1
+
+
+@unittest.skipUnless(shutil.which("node"), "node saknas")
 class AutoCandidates(unittest.TestCase):
     def test_every_instrument_with_data_is_a_candidate(self):
         r = node("""const M=require('./mockup/analysis.js');

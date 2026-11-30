@@ -45,7 +45,10 @@
     const closes = c.map(x => x.close);
     const e20 = ema(closes, 20), e50 = ema(closes, 50), e12 = ema(closes, 12), e26 = ema(closes, 26);
     const macd = e12.map((v, i) => v - e26[i]), sig = ema(macd, 9);
-    let pv = 0, vv = 0; const vwap = c.map(x => { const tp = (x.high + x.low + x.close) / 3, v = x.vol || 1; pv += tp * v; vv += v; return pv / vv; });
+    // VWAP per session: restarts at each new day (candle times are Stockholm wall clock, so a day is one session)
+    let pv = 0, vv = 0, day = null;
+    const vwap = c.map(x => { const d = Math.floor(x.time / 86400); if (d !== day) { pv = 0; vv = 0; day = d; }
+      const tp = (x.high + x.low + x.close) / 3, v = x.vol || 1; pv += tp * v; vv += v; return pv / vv; });
     const rsi = []; let ag = 0, al = 0;
     for (let i = 1; i < N; i++) {
       const d = closes[i] - closes[i - 1], g = Math.max(d, 0), l = Math.max(-d, 0);
