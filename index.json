@@ -554,7 +554,27 @@
 "bars": 16161,
 "complete": true,
 "symbols": 172
+},
+"2026-12-01": {
+"bars": 15407,
+"complete": true,
+"symbols": 168
+},
+"2026-12-02": {
+"bars": 16008,
+"complete": true,
+"symbols": 172
+},
+"2026-12-03": {
+"bars": 16497,
+"complete": true,
+"symbols": 172
+},
+"2026-12-04": {
+"bars": 11243,
+"complete": false,
+"symbols": 172
 }
 },
-"updated": "2026-12-03T22:18:52+00:00"
+"updated": "2026-12-04T15:51:08+00:00"
 }
