@@ -1304,6 +1304,10 @@ def main() -> int:
             if not state:
                 print("Ingen portfölj att justera än.")
                 return 0
+            hist = (state.get("tuning") or {}).get("history") or []
+            if hist and (now - datetime.strptime(hist[-1]["d"], "%Y-%m-%d").replace(tzinfo=timezone.utc)).days < 5:
+                print(f"Köpgränsen justerades redan {hist[-1]['d']} — högst en justering per vecka.")
+                return 0
             prices = fetch_prices(universe, list(cfg["benchmark"]["parts"]))
             fund_file = data / "pf_fund.json"
             cache = json.loads(fund_file.read_text(encoding="utf-8")) if fund_file.exists() else {}
