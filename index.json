@@ -589,7 +589,32 @@
 "bars": 16107,
 "complete": true,
 "symbols": 172
+},
+"2026-12-10": {
+"bars": 14417,
+"complete": true,
+"symbols": 162
+},
+"2026-12-11": {
+"bars": 15325,
+"complete": true,
+"symbols": 168
+},
+"2026-12-14": {
+"bars": 15835,
+"complete": true,
+"symbols": 172
+},
+"2026-12-15": {
+"bars": 16564,
+"complete": true,
+"symbols": 172
+},
+"2026-12-16": {
+"bars": 12293,
+"complete": false,
+"symbols": 172
 }
 },
-"updated": "2026-12-16T10:18:18+00:00"
+"updated": "2026-12-16T16:21:42+00:00"
 }
