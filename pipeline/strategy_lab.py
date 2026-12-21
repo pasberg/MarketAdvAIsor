@@ -456,6 +456,68 @@ def run_gtaa(prices: dict[str, pd.DataFrame], rows: list[dict], cost_pct: float 
     return res
 
 
+# ---------- timing an index: volatility management, turn of the month, IBS ----------
+TIMING_FILE = Path(__file__).resolve().parent.parent / "config" / "lab_timing.csv"
+TIMING_HISTORY = "max"  # as far back as Yahoo goes: 2000–02 and 2008 included
+
+
+def vol_managed(df: pd.DataFrame, lookback: int, max_lev: float) -> pd.Series:
+    """Moreira & Muir (2017): exposure = the index's typical volatility / its recent volatility, so more
+    in calm markets and less in turbulent ones, at most `max_lev`. 'Typical' is the median of all
+    volatility measured before (no look-ahead). Rebalanced weekly; full exposure until a year of data."""
+    r = df.c.pct_change()
+    vol = r.rolling(lookback, min_periods=lookback).std()
+    typical = vol.expanding(min_periods=252).median()
+    pos = (typical / vol).clip(upper=max_lev)
+    pos = pos.where(pd.Series(np.arange(len(pos)) % 5 == 0, index=pos.index)).ffill()
+    return pos.fillna(1.0)
+
+
+def turn_of_month(df: pd.DataFrame, before: int, after: int) -> pd.Series:
+    """Ariel (1987), Lakonishok & Smidt (1988), McConnell & Xu (2008): own the index only over the
+    last `before` trading days of a month and the first `after` of the next; cash otherwise.
+    The calendar is known in advance, so the position is set the day before each window day."""
+    idx = df.index
+    month = pd.Series(idx.to_period("M"), index=idx)
+    k_start = month.groupby(month).cumcount()
+    k_end = month.groupby(month).cumcount(ascending=False)
+    window = (k_end < before) | (k_start < after)
+    return window.shift(-1).fillna(False).astype(float)
+
+
+def ibs(df: pd.DataFrame, low: float, high: float, trend: bool) -> pd.Series:
+    """Internal bar strength = (close - low) / (high - low): buy a close near the day's low (< low),
+    sell a close near the day's high (> high); optionally only above the 200-day average."""
+    rng = (df.h - df.l).replace(0, np.nan)
+    x = (df.c - df.l) / rng
+    entry = x < low
+    if trend:
+        entry &= df.c > sma(df.c, 200)
+    return hold(entry, x > high)
+
+
+TIMING_FAMILIES = {
+    "buy_hold": dict(FAMILIES["buy_hold"], desc="Äger indexet hela tiden (jämförelse)"),
+    "price_sma": dict(FAMILIES["price_sma"], grid=[{"n": 200}], desc="Äger indexet bara över sitt 200-dagars medelvärde (Faber)"),
+    "vol_managed": dict(name="Volatilitetsstyrt index", desc="Mer i index när det är lugnt, mindre när det svänger: exponering = normal volatilitet / senaste volatiliteten, uppdateras varje vecka (Moreira & Muir 2017)",
+                        term="Lång", fn=vol_managed, grid=[{"lookback": lb, "max_lev": ml} for lb in (21, 63) for ml in (1.0, 1.5)]),
+    "turn_of_month": dict(name="Månadsskiftet", desc="Äger indexet bara kring månadsskiftet: sista dagen(arna) i månaden och de första i nästa, annars kontant (Lakonishok & Smidt; McConnell & Xu)",
+                          term="Kort", fn=turn_of_month, grid=[{"before": b, "after": a} for b, a in ((1, 3), (2, 4))]),
+    "ibs": dict(name="IBS-rekyl", desc="Köper när indexet stänger nära dagens lägsta, säljer när det stänger nära dagens högsta, ev. bara över 200-dagars",
+                term="Kort", fn=ibs, grid=[{"low": lo, "high": hi, "trend": t} for lo, hi in ((0.2, 0.8), (0.1, 0.9)) for t in (False, True)]),
+    "rsi2": dict(FAMILIES["rsi2"]),
+}
+
+
+def run_timing(prices: dict[str, pd.DataFrame], rows: list[dict], cost_pct: float = COST_PCT) -> dict:
+    """The lab on the broad indices: can timing beat owning the index, per unit of risk?"""
+    res = run(prices, cost_pct, TIMING_FAMILIES)
+    names = {r["sym"]: r["name"] for r in rows}
+    res["assets"] = [{"sym": s, "name": names.get(s, s), "from": str(prices[s].index[0].date())} for s in sorted(prices)]
+    res["missing_assets"] = [r["sym"] for r in rows if r["sym"] not in prices]
+    return res
+
+
 def strategy_returns(prices: dict[str, pd.DataFrame], fn, params: dict, cost_pct: float = COST_PCT, rotation: bool = False,
                      ppy: int = YEAR):
     """Daily returns per instrument (columns) and positions, trading at the close after the signal.
@@ -690,6 +752,10 @@ def main() -> int:
     assets = member_prices(data_dir, gtaa_rows, cache_name="lab_gtaa_prices.json", period=GTAA_HISTORY)
     if len(assets) >= 3:
         res["gtaa"] = run_gtaa(assets, gtaa_rows, a.cost)
+    timing_rows = load_member_list(TIMING_FILE)
+    idx = member_prices(data_dir, timing_rows, cache_name="lab_timing_prices.json", period=TIMING_HISTORY)
+    if len(idx) >= 2:
+        res["timing"] = run_timing(idx, timing_rows, a.cost)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     out = data_dir / "lab.json"
     prev = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
@@ -718,6 +784,13 @@ def main() -> int:
         f = {x["id"]: x for x in g["families"]}["faber_gtaa"]
         print(f"Faber GTAA {g['period']['start']} – {g['period']['end']}: köp och behåll {g['benchmark']['wf'].get('cagr')} %/år "
               f"(största fall {g['benchmark']['wf'].get('mdd')} %), GTAA {f['wf'].get('cagr')} %/år (största fall {f['wf'].get('mdd')} %)")
+    if "timing" in res:
+        t = res["timing"]
+        print(f"Indextiming {t['period']['start']} – {t['period']['end']}:")
+        for f in t["families"]:
+            print(f"  {f['name']}: omval {f['wf'].get('cagr')} %/år, Sharpe {f['wf'].get('sharpe')}, största fall {f['wf'].get('mdd')} %, "
+                  f"Calmar {f['wf'].get('calmar')}; kontroll ({f['best']['params']}) {f['best']['test'].get('cagr')} %/år, "
+                  f"Sharpe {f['best']['test'].get('sharpe')}, fall {f['best']['test'].get('mdd')} %")
     return 0
 
 

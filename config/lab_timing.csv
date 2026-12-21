@@ -1,0 +1,5 @@
+sym,name,yahoo,klass
+SPY,S&P 500 (SPY),SPY,USA
+QQQ,Nasdaq-100 (QQQ),QQQ,USA
+DIA,Dow Jones (DIA),DIA,USA
+OMXS30,OMX Stockholm 30 (prisindex),^OMX,Sverige

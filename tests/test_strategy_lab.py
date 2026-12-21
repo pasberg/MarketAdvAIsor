@@ -360,3 +360,42 @@ class FaberGTAA(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndexTiming(unittest.TestCase):
+    def setUp(self):
+        idx = pd.bdate_range("2015-01-01", periods=900)
+        rnd = np.random.default_rng(3)
+        r = rnd.normal(0.0004, 0.01, len(idx))
+        r[400:440] = rnd.normal(-0.004, 0.04, 40)  # a turbulent stretch
+        c = 100 * np.cumprod(1 + r)
+        self.df = pd.DataFrame({"o": c, "h": c * 1.01, "l": c * 0.99, "c": c}, index=idx)
+
+    def test_turn_of_month_window(self):
+        pos = lab.turn_of_month(self.df, before=1, after=3)
+        held = pos.shift(1).fillna(0)  # the day whose return is earned
+        m = pd.Series(self.df.index.to_period("M"), index=self.df.index)
+        first = m.groupby(m).cumcount()
+        last = m.groupby(m).cumcount(ascending=False)
+        in_window = (first < 3) | (last < 1)
+        self.assertTrue((held[held == 1].index.isin(in_window[in_window].index)).all())
+        self.assertAlmostEqual(held.mean(), 4 / 21, delta=0.03)  # about 4 of ~21 days a month
+
+    def test_vol_managed_cuts_exposure_in_turbulence(self):
+        pos = lab.vol_managed(self.df, lookback=21, max_lev=1.5)
+        self.assertLessEqual(pos.max(), 1.5)
+        self.assertLess(pos.iloc[430:440].mean(), 0.6)  # much less in the turbulent stretch
+        self.assertTrue((pos.iloc[:252] == 1.0).all())  # full exposure before a year of data
+
+    def test_vol_managed_has_no_lookahead(self):
+        full = lab.vol_managed(self.df, 21, 1.5)
+        cut = lab.vol_managed(self.df.iloc[:500], 21, 1.5)
+        pd.testing.assert_series_equal(full.iloc[:500], cut)
+
+    def test_ibs_and_run(self):
+        pos = lab.ibs(self.df, 0.2, 0.8, False)
+        self.assertTrue(set(pos.unique()) <= {0.0, 1.0})
+        res = lab.run_timing({"A": self.df, "B": self.df * 1.0}, [{"sym": "A", "name": "A"}, {"sym": "B", "name": "B"}])
+        ids = {f["id"] for f in res["families"]}
+        self.assertTrue({"vol_managed", "turn_of_month", "ibs", "buy_hold"} <= ids)
+        self.assertIn("calmar", res["families"][0]["wf"])
