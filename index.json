@@ -639,7 +639,12 @@
 "bars": 13378,
 "complete": true,
 "symbols": 172
+},
+"2026-12-24": {
+"bars": 2084,
+"complete": false,
+"symbols": 75
 }
 },
-"updated": "2026-12-24T03:41:02+00:00"
+"updated": "2026-12-24T15:51:32+00:00"
 }
