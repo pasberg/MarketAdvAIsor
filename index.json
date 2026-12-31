@@ -664,7 +664,12 @@
 "bars": 13169,
 "complete": true,
 "symbols": 172
+},
+"2026-12-31": {
+"bars": 1743,
+"complete": false,
+"symbols": 71
 }
 },
-"updated": "2026-12-31T03:51:48+00:00"
+"updated": "2026-12-31T15:51:27+00:00"
 }
