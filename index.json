@@ -669,7 +669,12 @@
 "bars": 5791,
 "complete": true,
 "symbols": 71
+},
+"2027-01-01": {
+"bars": 127,
+"complete": false,
+"symbols": 4
 }
 },
-"updated": "2027-01-01T03:59:54+00:00"
+"updated": "2027-01-01T15:50:59+00:00"
 }
